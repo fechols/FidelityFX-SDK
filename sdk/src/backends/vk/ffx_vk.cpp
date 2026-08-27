@@ -410,6 +410,17 @@ uint32_t findMemoryTypeIndex(VkPhysicalDevice physicalDevice, VkMemoryRequiremen
             if (requestedProperties == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT && (memProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
                 continue;
 
+            // [grime-v1.1.4-prebuilt] Never select AMD device-coherent/uncached memory
+            // unless explicitly requested: allocating from such a type without the
+            // deviceCoherentMemory feature enabled on the device is invalid
+            // (VUID-vkAllocateMemory-deviceCoherentMemory-02790), and this loop's
+            // last-candidate-wins behavior otherwise lands on exactly such a type on
+            // RADV.
+            const VkMemoryPropertyFlags amdCoherentFlags =
+                VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD;
+            if ((memProperties.memoryTypes[i].propertyFlags & amdCoherentFlags & ~requestedProperties) != 0)
+                continue;
+
             bestCandidate = i;
             outProperties = memProperties.memoryTypes[i].propertyFlags;
 
@@ -2007,17 +2018,15 @@ FfxErrorCode GetDeviceCapabilitiesVK(FfxInterface* backendInterface, FfxDeviceCa
         }
         else if (strcmp(backendContext->extensionProperties[i].extensionName, VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME) == 0)
         {
-            // check for fp16 support
-            VkPhysicalDeviceShaderFloat16Int8Features shaderFloat18Int8Features = {};
-            shaderFloat18Int8Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
-
-            VkPhysicalDeviceFeatures2 physicalDeviceFeatures2 = {};
-            physicalDeviceFeatures2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-            physicalDeviceFeatures2.pNext = &shaderFloat18Int8Features;
-
-            vkGetPhysicalDeviceFeatures2(context->physicalDevice, &physicalDeviceFeatures2);
-
-            deviceCapabilities->fp16Supported = (bool)shaderFloat18Int8Features.shaderFloat16;
+            // [grime-v1.1.4-prebuilt] fp16 stays reported as unsupported. This loop
+            // walks the PHYSICAL device's available extensions and features, but the
+            // 16-bit shader permutations additionally require shaderFloat16/shaderInt16
+            // (and the 16-bit storage features) to be ENABLED on the logical device —
+            // which this backend cannot see, and which a host like wgpu with an empty
+            // feature set does not enable. Selecting them then fails
+            // VUID-VkShaderModuleCreateInfo-pCode-08740 at pipeline creation. The
+            // 32-bit permutations are always valid; at grime's 320x240 the cost is
+            // immaterial.
         }
         else if (strcmp(backendContext->extensionProperties[i].extensionName, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) == 0)
         {
